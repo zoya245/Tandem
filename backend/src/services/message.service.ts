@@ -1,11 +1,16 @@
-import { prisma } from '../config/prisma.js';
-import { AppError } from '../utils/errors.js';
-import { messageInclude, publicUserSelect } from '../utils/selects.js';
-import { requireMember } from './conversation.service.js';
-import { env } from '../config/env.js';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { env } from '../config/env.js';
+import { prisma } from '../config/prisma.js';
+import { AppError } from '../utils/errors.js';
+import {
+  attachmentSelect,
+  messageInclude,
+  publicUserSelect,
+  reactionSelect,
+} from '../utils/selects.js';
 import { validateUploads } from './attachment.service.js';
+import { requireMember } from './conversation.service.js';
 
 type AttachmentInput = { fileName: string; mimeType: string; fileSize: number; storageKey: string };
 type MessageInput = {
@@ -42,50 +47,74 @@ export async function listMessages(
   const nextCursor = hasMore ? (page.at(-1)?.id ?? null) : null;
   if (!page.length) return { messages: [], nextCursor };
 
-  // Hydrate only the returned page, not the pagination sentinel. The query
-  // engine otherwise materializes the same nested user once per message. Batch
-  // indexed relations and share each public user record within this response;
-  // nothing is cached across requests or bypasses the membership check above.
+  // Hydrate only the returned page, not the pagination sentinel. Batch indexed
+  // relations and share each public user record within this response (no N+1).
   const messageIds = page.map((message) => message.id);
   const replyIds = [
     ...new Set(
       page.flatMap((message) => (message.replyToMessageId ? [message.replyToMessageId] : [])),
     ),
   ];
-  const replies = replyIds.length
-    ? await prisma.message.findMany({
-        where: { id: { in: replyIds }, conversationId },
-        select: { id: true, content: true, senderId: true },
-      })
-    : [];
-  const userIds = [
-    ...new Set(
-      [...page, ...replies].flatMap((message) => (message.senderId ? [message.senderId] : [])),
-    ),
-  ];
-  const [users, receipts, attachments] = await Promise.all([
-    userIds.length
-      ? prisma.user.findMany({ where: { id: { in: userIds } }, select: publicUserSelect })
+  const [replies, receipts, attachments, reactions] = await Promise.all([
+    replyIds.length
+      ? prisma.message.findMany({
+          where: { id: { in: replyIds }, conversationId },
+          select: { id: true, content: true, senderId: true },
+        })
       : [],
     prisma.messageReceipt.findMany({
       where: { messageId: { in: messageIds } },
       select: { messageId: true, userId: true, deliveredAt: true, readAt: true },
     }),
-    prisma.attachment.findMany({ where: { messageId: { in: messageIds } } }),
+    prisma.attachment.findMany({
+      where: { messageId: { in: messageIds } },
+      select: { ...attachmentSelect, messageId: true },
+    }),
+    prisma.messageReaction.findMany({
+      where: { messageId: { in: messageIds } },
+      select: { id: true, messageId: true, userId: true, emoji: true, createdAt: true },
+      orderBy: { createdAt: 'asc' },
+    }),
   ]);
+  const userIds = [
+    ...new Set([
+      ...page.flatMap((message) => (message.senderId ? [message.senderId] : [])),
+      ...replies.flatMap((reply) => (reply.senderId ? [reply.senderId] : [])),
+      ...reactions.map((reaction) => reaction.userId),
+    ]),
+  ];
+  const users = userIds.length
+    ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: publicUserSelect })
+    : [];
   const usersById = new Map(users.map((user) => [user.id, user]));
   const repliesById = new Map(replies.map((reply) => [reply.id, reply]));
   const receiptsByMessage = new Map<string, Array<Omit<(typeof receipts)[number], 'messageId'>>>();
-  const attachmentsByMessage = new Map<string, typeof attachments>();
+  const attachmentsByMessage = new Map<
+    string,
+    Array<Omit<(typeof attachments)[number], 'messageId'>>
+  >();
+  const reactionsByMessage = new Map<
+    string,
+    Array<
+      Omit<(typeof reactions)[number], 'messageId'> & {
+        user: (typeof users)[number] | null;
+      }
+    >
+  >();
   for (const { messageId, ...receipt } of receipts) {
     const group = receiptsByMessage.get(messageId) ?? [];
     group.push(receipt);
     receiptsByMessage.set(messageId, group);
   }
-  for (const attachment of attachments) {
-    const group = attachmentsByMessage.get(attachment.messageId) ?? [];
+  for (const { messageId, ...attachment } of attachments) {
+    const group = attachmentsByMessage.get(messageId) ?? [];
     group.push(attachment);
-    attachmentsByMessage.set(attachment.messageId, group);
+    attachmentsByMessage.set(messageId, group);
+  }
+  for (const { messageId, ...reaction } of reactions) {
+    const group = reactionsByMessage.get(messageId) ?? [];
+    group.push({ ...reaction, user: usersById.get(reaction.userId) ?? null });
+    reactionsByMessage.set(messageId, group);
   }
   return {
     messages: page
@@ -105,6 +134,7 @@ export async function listMessages(
             : null,
           receipts: receiptsByMessage.get(message.id) ?? [],
           attachments: attachmentsByMessage.get(message.id) ?? [],
+          reactions: reactionsByMessage.get(message.id) ?? [],
         };
       })
       .reverse(),
@@ -156,6 +186,10 @@ export async function createMessage(conversationId: string, senderId: string, in
       prisma.conversation.update({
         where: { id: conversationId },
         data: { updatedAt: new Date() },
+      }),
+      prisma.conversationMember.updateMany({
+        where: { conversationId, archivedAt: { not: null } },
+        data: { archivedAt: null },
       }),
       ...(env.QUEUE_URL
         ? [
@@ -209,11 +243,161 @@ export async function deleteMessage(messageId: string, userId: string) {
   if (message.senderId !== userId)
     throw new AppError(403, 'NOT_MESSAGE_AUTHOR', 'Only the sender can delete this message');
   await requireMember(message.conversationId, userId);
-  return prisma.message.update({
-    where: { id: messageId },
-    data: { content: '', deletedAt: new Date(), attachments: { deleteMany: {} } },
+  const [updated] = await prisma.$transaction([
+    prisma.message.update({
+      where: { id: messageId },
+      data: {
+        content: '',
+        deletedAt: new Date(),
+        attachments: { deleteMany: {} },
+        reactions: { deleteMany: {} },
+      },
+      include: messageInclude,
+    }),
+    prisma.messageBookmark.deleteMany({ where: { messageId } }),
+  ]);
+  return updated;
+}
+
+const searchConversationSummary = {
+  select: {
+    id: true,
+    type: true,
+    name: true,
+    members: {
+      select: { userId: true, user: { select: publicUserSelect } },
+      orderBy: { joinedAt: 'asc' as const },
+    },
+  },
+} satisfies Prisma.MessageInclude['conversation'];
+
+export async function searchConversationMessages(
+  conversationId: string,
+  userId: string,
+  query: string,
+) {
+  await requireMember(conversationId, userId);
+  return prisma.message.findMany({
+    where: {
+      conversationId,
+      deletedAt: null,
+      type: { not: 'SYSTEM' },
+      content: { contains: query, mode: 'insensitive' },
+    },
     include: messageInclude,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 50,
   });
+}
+
+export async function searchUserMessages(userId: string, query: string) {
+  return prisma.message.findMany({
+    where: {
+      deletedAt: null,
+      type: { not: 'SYSTEM' },
+      content: { contains: query, mode: 'insensitive' },
+      conversation: { members: { some: { userId } } },
+    },
+    include: { ...messageInclude, conversation: searchConversationSummary },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 50,
+  });
+}
+
+export async function addBookmark(messageId: string, userId: string) {
+  const message = await prisma.message.findFirst({
+    where: { id: messageId, deletedAt: null },
+    select: { conversationId: true },
+  });
+  if (!message) throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Message not found');
+  await requireMember(message.conversationId, userId);
+  await prisma.messageBookmark.upsert({
+    where: { userId_messageId: { userId, messageId } },
+    create: { userId, messageId },
+    update: {},
+  });
+  return { messageId, bookmarked: true };
+}
+
+export async function removeBookmark(messageId: string, userId: string) {
+  await prisma.messageBookmark.deleteMany({ where: { messageId, userId } });
+  return { messageId, bookmarked: false };
+}
+
+export async function listBookmarkIds(userId: string) {
+  const rows = await prisma.messageBookmark.findMany({
+    where: { userId },
+    select: { messageId: true },
+  });
+  return { messageIds: rows.map((row) => row.messageId) };
+}
+
+export async function listBookmarks(userId: string) {
+  const rows = await prisma.messageBookmark.findMany({
+    where: {
+      userId,
+      message: {
+        deletedAt: null,
+        conversation: { members: { some: { userId } } },
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 200,
+    select: {
+      createdAt: true,
+      message: { include: { ...messageInclude, conversation: searchConversationSummary } },
+    },
+  });
+  return {
+    messages: rows.map(({ createdAt, message }) => ({
+      ...message,
+      bookmarkedAt: createdAt,
+    })),
+  };
+}
+
+export async function addReaction(messageId: string, userId: string, emoji: string) {
+  const message = await prisma.message.findUnique({
+    where: { id: messageId },
+    select: { conversationId: true, deletedAt: true },
+  });
+  if (!message) throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Message not found');
+  await requireMember(message.conversationId, userId);
+  if (message.deletedAt)
+    throw new AppError(409, 'MESSAGE_DELETED', 'Cannot react to a deleted message');
+
+  await prisma.messageReaction.upsert({
+    where: { messageId_userId_emoji: { messageId, userId, emoji } },
+    create: { messageId, userId, emoji },
+    update: {},
+  });
+
+  const reactions = await prisma.messageReaction.findMany({
+    where: { messageId },
+    select: reactionSelect,
+    orderBy: { createdAt: 'asc' },
+  });
+  return { conversationId: message.conversationId, messageId, reactions };
+}
+
+export async function removeReaction(messageId: string, userId: string, emoji: string) {
+  const message = await prisma.message.findUnique({
+    where: { id: messageId },
+    select: { conversationId: true },
+  });
+  if (!message) throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Message not found');
+  await requireMember(message.conversationId, userId);
+
+  await prisma.messageReaction.deleteMany({
+    where: { messageId, userId, emoji },
+  });
+
+  const reactions = await prisma.messageReaction.findMany({
+    where: { messageId },
+    select: reactionSelect,
+    orderBy: { createdAt: 'asc' },
+  });
+  return { conversationId: message.conversationId, messageId, reactions };
 }
 
 export async function markDelivered(messageId: string, userId: string, conversationId: string) {

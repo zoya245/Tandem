@@ -33,7 +33,7 @@ it('renders the sign-in flow', async () => {
     </QueryClientProvider>,
   );
   expect(
-    document.body.contains(await screen.findByRole('heading', { name: 'Sign in to Relay' })),
+    document.body.contains(await screen.findByRole('heading', { name: 'Sign in to Tandem' })),
   ).toBe(true);
   expect(document.body.contains(screen.getByLabelText('Email'))).toBe(true);
 });

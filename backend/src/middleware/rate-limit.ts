@@ -48,6 +48,7 @@ function distributedLimit(name: string, windowMs: number, limit: number): Reques
 }
 
 export const authLimiter = distributedLimit('auth', 15 * 60_000, 20);
+export const registerLimiter = distributedLimit('register', 15 * 60_000, 30);
 export const searchLimiter = distributedLimit('search', 60_000, 60);
 export const createLimiter = distributedLimit('create', 60_000, 30);
 export const messageLimiter = distributedLimit('message', 10_000, 40);

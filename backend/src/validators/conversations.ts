@@ -10,6 +10,11 @@ export const createConversationSchema = z.discriminatedUnion('type', [
 ]);
 
 export const updateConversationSchema = z.object({ name: z.string().trim().min(1).max(100) });
+export const conversationPreferencesSchema = z.object({
+  pinned: z.boolean().optional(),
+  muted: z.boolean().optional(),
+  archived: z.boolean().optional(),
+});
 export const memberSchema = z.object({
   userId: z.string().uuid(),
   role: z.enum(['ADMIN', 'MEMBER']).default('MEMBER'),

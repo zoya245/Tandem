@@ -10,20 +10,24 @@ import { SESSION_COOKIE } from '../middleware/auth.js';
 import { emitMetric } from '../observability/metrics.js';
 import { requireMember } from '../services/conversation.service.js';
 import {
+  addReaction,
   createMessage,
   deleteMessage,
   editMessage,
   markDelivered,
   markRead,
+  removeReaction,
 } from '../services/message.service.js';
 import { assertSession, verifyToken, type TokenPayload } from '../utils/auth.js';
 import { consumeLimit } from '../middleware/rate-limit.js';
 import { AppError } from '../utils/errors.js';
+import { assertEmailVerified } from '../services/email.service.js';
 import {
   receiptSchema,
   socketDeleteMessageSchema,
   socketEditMessageSchema,
   socketMessageSchema,
+  socketReactionSchema,
   typingSchema,
 } from '../validators/messages.js';
 import { clearRealtimeServer, conversationRoom, setRealtimeServer, userRoom } from './emitter.js';
@@ -216,6 +220,7 @@ export async function createRealtimeServer(
       try {
         if ((await consumeLimit('message', user.id, 10_000)) > 40)
           throw new AppError(429, 'RATE_LIMITED', 'Message rate limit exceeded');
+        await assertEmailVerified(user.id);
         const input = socketMessageSchema.parse(raw);
         const message = await createMessage(input.conversationId, user.id, input);
         const payload = { clientMessageId: input.clientMessageId, message };
@@ -250,6 +255,24 @@ export async function createRealtimeServer(
         if (typeof ack === 'function') ack({ ok: false, error: socketError(error) });
       }
     });
+
+    for (const [eventName, action] of [
+      ['reaction:add', addReaction],
+      ['reaction:remove', removeReaction],
+    ] as const) {
+      socket.on(eventName, async (raw: unknown, ack?: Ack) => {
+        try {
+          if ((await consumeLimit('reaction', user.id, 10_000)) > 60)
+            throw new AppError(429, 'RATE_LIMITED', 'Reaction rate limit exceeded');
+          const input = socketReactionSchema.parse(raw);
+          const result = await action(input.messageId, user.id, input.emoji);
+          io.to(conversationRoom(result.conversationId)).emit('message:reaction', result);
+          if (typeof ack === 'function') ack({ ok: true, ...result });
+        } catch (error) {
+          if (typeof ack === 'function') ack({ ok: false, error: socketError(error) });
+        }
+      });
+    }
 
     socket.on('message:delivered', async (raw: unknown, ack?: Ack) => {
       try {

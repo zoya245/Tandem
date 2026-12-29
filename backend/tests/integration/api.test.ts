@@ -20,6 +20,7 @@ run('Relay REST authorization and messaging', () => {
     requireTestDatabase();
     const redis = await getRedis();
     for await (const key of redis.scanIterator({ MATCH: 'rate:auth:*' })) await redis.del(key);
+    await prisma.messageReaction.deleteMany();
     await prisma.messageReceipt.deleteMany();
     await prisma.attachment.deleteMany();
     await prisma.message.deleteMany();
@@ -241,5 +242,63 @@ run('Relay REST authorization and messaging', () => {
     expect(
       list.body.conversations.find((c: { id: string }) => c.id === conversationId).unreadCount,
     ).toBe(0);
+  });
+
+  it('persists message reactions, prevents duplicates, and enforces membership', async () => {
+    const created = await alice
+      .post(`/api/conversations/${conversationId}/messages`)
+      .send({ clientMessageId: 'react-target-1', content: 'Ship it!' });
+    const targetId = created.body.message.id as string;
+
+    // Duplicate add by same user is idempotent
+    const add1 = await bob.post(`/api/messages/${targetId}/reactions`).send({ emoji: '🔥' });
+    const add2 = await bob.post(`/api/messages/${targetId}/reactions`).send({ emoji: '🔥' });
+    expect(add1.status).toBe(201);
+    expect(add2.status).toBe(201);
+    expect(add2.body.reactions).toHaveLength(1);
+    expect(add2.body.reactions[0]).toMatchObject({ emoji: '🔥', userId: bobId });
+
+    // Second user can add the same emoji
+    const addAlice = await alice.post(`/api/messages/${targetId}/reactions`).send({ emoji: '🔥' });
+    expect(addAlice.body.reactions).toHaveLength(2);
+
+    // Outsider cannot add or remove reactions
+    expect((await eve.post(`/api/messages/${targetId}/reactions`).send({ emoji: '👍' })).status).toBe(
+      403,
+    );
+    expect(
+      (await eve.delete(`/api/messages/${targetId}/reactions/${encodeURIComponent('🔥')}`)).status,
+    ).toBe(403);
+
+    // Invalid emoji rejected
+    expect((await bob.post(`/api/messages/${targetId}/reactions`).send({ emoji: 'nope' })).status).toBe(
+      400,
+    );
+
+    // Persisted in message history
+    const history = await bob.get(`/api/conversations/${conversationId}/messages?limit=5`);
+    const hydrated = history.body.messages.find((m: { id: string }) => m.id === targetId);
+    expect(hydrated.reactions).toHaveLength(2);
+
+    // Remove own reaction
+    const removed = await bob.delete(
+      `/api/messages/${targetId}/reactions/${encodeURIComponent('🔥')}`,
+    );
+    expect(removed.status).toBe(200);
+    expect(removed.body.reactions).toHaveLength(1);
+    expect(removed.body.reactions[0].userId).toBe(aliceId);
+
+    // Cannot react to a deleted message
+    await alice.delete(`/api/messages/${targetId}`);
+    expect((await bob.post(`/api/messages/${targetId}/reactions`).send({ emoji: '😢' })).status).toBe(
+      409,
+    );
+  });
+
+  it('authorizes conversation attachment listings', async () => {
+    expect((await eve.get(`/api/conversations/${conversationId}/attachments`)).status).toBe(403);
+    const res = await alice.get(`/api/conversations/${conversationId}/attachments`);
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body.attachments)).toBe(true);
   });
 });

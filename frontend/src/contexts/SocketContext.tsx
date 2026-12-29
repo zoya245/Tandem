@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { io, type Socket } from 'socket.io-client';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { Message } from '../types';
+import type { Conversation, Message, User } from '../types';
 import { useAuth } from './AuthContext';
 
 const SocketContext = createContext<Socket | null>(null);
@@ -79,12 +79,19 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         conversationId: message.conversationId,
         messageId: message.id,
       });
+      const conversations = queryClient.getQueryData<{ conversations: Conversation[] }>([
+        'conversations',
+      ])?.conversations;
+      const muted = conversations?.some(
+        (item) => item.id === message.conversationId && item.isMuted,
+      );
+      if (muted) return;
       if (
         document.visibilityState === 'hidden' &&
         localStorage.getItem('relay:notifications') === 'on'
       ) {
         if ('Notification' in window && Notification.permission === 'granted')
-          new Notification(message.sender?.displayName ?? 'Relay', {
+          new Notification(message.sender?.displayName ?? 'Tandem', {
             body: message.content.slice(0, 160),
             tag: message.id,
           });
@@ -119,10 +126,23 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     socket.on('presence:snapshot', snapshot);
     socket.on('presence:online', online);
     socket.on('presence:offline', offline);
+    const profileUpdated = (updated: User & { email?: string }) => {
+      queryClient.setQueryData<{ user: User | null }>(['me'], (current) =>
+        current?.user?.id === updated.id
+          ? { ...current, user: { ...current.user, ...updated } }
+          : current,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['conversation'] });
+      void queryClient.invalidateQueries({ queryKey: ['user-search'] });
+      void queryClient.invalidateQueries({ queryKey: ['people'] });
+    };
     socket.on('message:new', incoming);
+    socket.on('profile:updated', profileUpdated);
     const events = [
       'conversation:created',
       'conversation:updated',
+      'conversation:preferences',
       'conversation:deleted',
       'member:removed',
     ];
@@ -137,6 +157,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       socket.off('presence:online', online);
       socket.off('presence:offline', offline);
       socket.off('message:new', incoming);
+      socket.off('profile:updated', profileUpdated);
       events.forEach((event) => socket.off(event, invalidate));
       socket.disconnect();
     };

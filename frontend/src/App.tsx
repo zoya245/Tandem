@@ -3,9 +3,12 @@ import { Toaster } from 'sonner';
 import { AuthShell } from './components/AuthShell';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { SocketProvider } from './contexts/SocketContext';
+import { useTheme } from './contexts/ThemeContext';
 import { MessagesPage } from './pages/MessagesPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { SavedMessagesPage } from './pages/SavedMessagesPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { VerifyEmailPage } from './pages/VerifyEmailPage';
 
 const protectedPage = (
   <ProtectedRoute>
@@ -16,14 +19,17 @@ const protectedPage = (
 );
 
 export function App() {
+  const { resolvedTheme } = useTheme();
   return (
     <>
       <Routes>
         <Route path="/login" element={<AuthShell mode="login" />} />
         <Route path="/register" element={<AuthShell mode="register" />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route element={protectedPage}>
           <Route path="/messages" element={<MessagesPage />} />
           <Route path="/messages/:conversationId" element={<MessagesPage />} />
+          <Route path="/saved" element={<SavedMessagesPage />} />
           <Route path="/profile" element={<ProfilePage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Route>
@@ -31,10 +37,14 @@ export function App() {
         <Route path="*" element={<Navigate to="/messages" replace />} />
       </Routes>
       <Toaster
-        theme="dark"
+        theme={resolvedTheme}
         position="top-right"
         toastOptions={{
-          style: { background: '#151e29', border: '1px solid #263140', color: '#e8eef4' },
+          style: {
+            background: 'var(--bg-panel)',
+            border: '1px solid var(--border-subtle)',
+            color: 'var(--text-primary)',
+          },
         }}
       />
     </>

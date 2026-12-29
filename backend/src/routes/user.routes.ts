@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { searchLimiter } from '../middleware/rate-limit.js';
-import { getUser, searchUsers, updateUser } from '../services/user.service.js';
+import { getUser, listDirectoryUsers, searchUsers, updateUser } from '../services/user.service.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import { AppError } from '../utils/errors.js';
 import { updateProfileSchema } from '../validators/auth.js';
@@ -16,6 +16,14 @@ userRouter.get(
     const query = typeof req.query.q === 'string' ? req.query.q : '';
     if (query.length > 80) throw new AppError(400, 'INVALID_QUERY', 'Search query is too long');
     res.json({ users: await searchUsers(req.user!.id, query) });
+  }),
+);
+
+userRouter.get(
+  '/',
+  searchLimiter,
+  asyncHandler(async (req, res) => {
+    res.json({ users: await listDirectoryUsers(req.user!.id) });
   }),
 );
 

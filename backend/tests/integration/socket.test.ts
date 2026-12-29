@@ -30,6 +30,7 @@ run('Socket.IO real-time delivery', () => {
     requireTestDatabase();
     const redis = await getRedis();
     for await (const key of redis.scanIterator({ MATCH: 'rate:auth:*' })) await redis.del(key);
+    await prisma.messageReaction.deleteMany();
     await prisma.messageReceipt.deleteMany();
     await prisma.message.deleteMany();
     await prisma.conversationMember.deleteMany();
@@ -206,5 +207,41 @@ run('Socket.IO real-time delivery', () => {
     }
     const ack = await aliceSocket.timeout(5_000).emitWithAck('typing:stop', { conversationId });
     expect(ack.ok).toBe(true);
+  });
+
+  it('broadcasts added and removed reactions across replicas in real time', async () => {
+    const sent = await aliceSocket.timeout(5_000).emitWithAck('message:send', {
+      conversationId,
+      clientMessageId: 'reaction-socket-1',
+      content: 'React to me',
+      type: 'TEXT',
+    });
+    const targetId = sent.message.id as string;
+
+    const added = new Promise<{ messageId: string; reactions: Array<{ emoji: string }> }>((resolve) =>
+      bobSocket.once('message:reaction', resolve),
+    );
+    const addAck = await aliceSocket.timeout(5_000).emitWithAck('reaction:add', {
+      messageId: targetId,
+      emoji: '👍',
+    });
+    expect(addAck.ok).toBe(true);
+    const addEvent = await added;
+    expect(addEvent.messageId).toBe(targetId);
+    expect(addEvent.reactions).toHaveLength(1);
+    expect(addEvent.reactions[0]!.emoji).toBe('👍');
+
+    const removed = new Promise<{ messageId: string; reactions: Array<{ emoji: string }> }>(
+      (resolve) => bobSocket.once('message:reaction', resolve),
+    );
+    const removeAck = await aliceSocket.timeout(5_000).emitWithAck('reaction:remove', {
+      messageId: targetId,
+      emoji: '👍',
+    });
+    expect(removeAck.ok).toBe(true);
+    const removeEvent = await removed;
+    expect(removeEvent.messageId).toBe(targetId);
+    expect(removeEvent.reactions).toHaveLength(0);
+    expect(await prisma.messageReaction.count({ where: { messageId: targetId } })).toBe(0);
   });
 });

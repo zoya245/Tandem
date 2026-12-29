@@ -134,7 +134,7 @@ it.each([204, 401])(
     );
     mountSignedInApp(client);
     await user.click(screen.getByRole('button', { name: 'Log out' }));
-    await screen.findByRole('heading', { name: 'Sign in to Relay' });
+    await screen.findByRole('heading', { name: 'Sign in to Tandem' });
     expect(screen.queryByText('Private messages')).toBeNull();
     expect(client.getQueryData(['messages', 'private-room'])).toBeUndefined();
     expect(replaceWithLogin).toHaveBeenCalledOnce();
@@ -166,11 +166,11 @@ it('does not restore the old user when a pre-logout session request finishes lat
     refresh = client.invalidateQueries({ queryKey: ['me'] });
   });
   await user.click(screen.getByRole('button', { name: 'Log out' }));
-  await screen.findByRole('heading', { name: 'Sign in to Relay' });
+  await screen.findByRole('heading', { name: 'Sign in to Tandem' });
   await act(async () => {
     finishSession(new Response(JSON.stringify(identity)));
     await refresh;
   });
-  expect(screen.getByRole('heading', { name: 'Sign in to Relay' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Sign in to Tandem' })).toBeTruthy();
   expect(client.getQueryData(['me'])).toEqual({ user: null });
 });

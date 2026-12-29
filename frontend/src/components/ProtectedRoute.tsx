@@ -7,9 +7,12 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   if (loading)
     return (
-      <div className="grid min-h-screen place-items-center bg-ink text-white">
-        <div className="animate-pulse">
-          <Brand />
+      <div className="grid min-h-screen place-items-center bg-ink text-foreground">
+        <div className="flex flex-col items-center gap-4">
+          <div className="animate-pulse">
+            <Brand />
+          </div>
+          <p className="text-xs text-mist">Connecting to your workspace…</p>
         </div>
       </div>
     );

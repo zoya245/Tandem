@@ -71,6 +71,7 @@ beforeEach(() => {
   socketAck.mockReset();
   realtime.enabled = false;
   realtime.listeners.clear();
+  localStorage.removeItem('tandem:draft:conversation-1');
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string, init?: RequestInit) => {
@@ -261,10 +262,151 @@ describe('chat controls', () => {
       </QueryClientProvider>,
     );
     await screen.findByText('Hello Alice');
-    expect(document.body.contains(screen.getByText('3'))).toBe(true);
+    expect(screen.getAllByText('3').length).toBeGreaterThanOrEqual(1);
     fireEvent.change(screen.getByLabelText('Filter conversations'), {
       target: { value: 'nobody' },
     });
     expect(screen.queryByText('Hello Alice')).toBeNull();
+  });
+
+  it('renders reactions, handles live updates, and toggles via REST fallback', async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes('/messages/message-1/reactions') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            conversationId: 'conversation-1',
+            messageId: 'message-1',
+            reactions: [
+              {
+                id: 'r-1',
+                emoji: '❤️',
+                userId: 'alice',
+                createdAt: '2026-10-05T10:01:00Z',
+                user: alice,
+              },
+            ],
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (String(input).includes('/messages/message-1/reactions/') && init?.method === 'DELETE') {
+        return new Response(
+          JSON.stringify({
+            conversationId: 'conversation-1',
+            messageId: 'message-1',
+            reactions: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return originalFetch(input, init);
+    });
+
+    realtime.enabled = true;
+    mount();
+    await screen.findByText('Hello Alice');
+
+    act(() => {
+      emitIncoming('message:reaction', {
+        conversationId: 'conversation-1',
+        messageId: 'message-1',
+        reactions: [
+          {
+            id: 'r-bob',
+            emoji: '🔥',
+            userId: 'bob',
+            createdAt: '2026-10-05T10:00:30Z',
+            user: bob,
+          },
+        ],
+      });
+    });
+
+    expect(screen.getByRole('button', { name: /🔥 1 reaction by Bob/ })).toBeTruthy();
+
+    // Toggle via REST fallback when socket ack times out
+    socketAck.mockRejectedValueOnce(new Error('timeout'));
+    fireEvent.click(screen.getByRole('button', { name: 'React with ❤️' }));
+    await screen.findByRole('button', { name: /❤️ 1 reaction by You/ });
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/messages/message-1/reactions',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ emoji: '❤️' }),
+      }),
+    );
+  });
+
+  it('inserts an emoji from the searchable picker into the message composer', async () => {
+    mount();
+    await screen.findByText('Hello Alice');
+    fireEvent.click(screen.getByRole('button', { name: 'Open emoji picker' }));
+    const search = screen.getByLabelText('Search emojis');
+    fireEvent.change(search, { target: { value: 'rocket' } });
+    fireEvent.click(screen.getByRole('button', { name: 'rocket' }));
+    const composer = screen.getByLabelText('Message') as HTMLTextAreaElement;
+    expect(composer.value).toContain('🚀');
+  });
+
+  it('saves drafts and bookmarks a message', async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).endsWith('/api/messages/bookmarks/ids'))
+        return new Response(JSON.stringify({ messageIds: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      if (String(input).endsWith('/api/messages/message-1/bookmark') && init?.method === 'PUT')
+        return new Response(JSON.stringify({ messageId: 'message-1', bookmarked: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      return originalFetch(input, init);
+    });
+    mount();
+    await screen.findByText('Hello Alice');
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Unsent idea' } });
+    expect(localStorage.getItem('tandem:draft:conversation-1')).toBe('Unsent idea');
+    fireEvent.click(screen.getByRole('button', { name: 'Bookmark message' }));
+    await waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/messages/message-1/bookmark',
+        expect.objectContaining({ method: 'PUT' }),
+      ),
+    );
+    await screen.findByRole('button', { name: 'Remove bookmark' });
+  });
+
+  it('supports archived tabs and global message search', async () => {
+    const archived = { ...conversation, id: 'conversation-2', isArchived: true, messages: [] };
+    const active = { ...conversation, isPinned: true };
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      if (String(input).includes('/api/messages/search?q='))
+        return new Response(JSON.stringify({ messages: [saved] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      return new Response(JSON.stringify({ conversations: [active, archived] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConversationList mobileHidden={false} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText('Hello Alice');
+    fireEvent.click(screen.getByRole('tab', { name: /Archived/ }));
+    expect(screen.queryByText('Hello Alice')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Search all messages' }));
+    fireEvent.change(screen.getByLabelText('Search messages across Tandem'), {
+      target: { value: 'Hello' },
+    });
+    await screen.findByText('Hello Alice');
   });
 });

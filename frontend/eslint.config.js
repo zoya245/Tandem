@@ -14,7 +14,10 @@ export default tseslint.config(
       ...reactHooks.configs.recommended.rules,
       'react-refresh/only-export-components': [
         'warn',
-        { allowConstantExport: true, allowExportNames: ['useAuth', 'useSocket', 'usePresence'] },
+        {
+          allowConstantExport: true,
+          allowExportNames: ['useAuth', 'useSocket', 'usePresence', 'useTheme'],
+        },
       ],
       '@typescript-eslint/no-explicit-any': 'error',
     },

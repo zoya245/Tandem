@@ -9,6 +9,8 @@ import { prisma } from './config/prisma.js';
 import { getRedis } from './config/redis.js';
 import { AppError, errorHandler, notFound } from './utils/errors.js';
 import { attachmentRouter } from './routes/attachment.routes.js';
+import { avatarRouter } from './routes/avatar.routes.js';
+import { isEmailVerificationEnabled, isEmailVerificationRequired } from './services/email.service.js';
 import { authRouter } from './routes/auth.routes.js';
 import { conversationRouter } from './routes/conversation.routes.js';
 import { messageRouter } from './routes/message.routes.js';
@@ -18,7 +20,15 @@ import { z } from 'zod';
 export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(helmet());
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+        },
+      },
+    }),
+  );
   app.use(
     cors({
       origin: env.FRONTEND_ORIGIN.split(',').map((value) => value.trim()),
@@ -48,7 +58,11 @@ export function createApp() {
 
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.get('/api/config', (_req, res) =>
-    res.json({ attachmentsEnabled: Boolean(env.ATTACHMENTS_BUCKET) }),
+    res.json({
+      attachmentsEnabled: Boolean(env.ATTACHMENTS_BUCKET),
+      emailVerificationEnabled: isEmailVerificationEnabled(),
+      emailVerificationRequired: isEmailVerificationRequired(),
+    }),
   );
   app.get('/api/health/ready', async (_req, res) => {
     try {
@@ -63,7 +77,14 @@ export function createApp() {
   });
 
   app.use('/api/auth', authRouter);
-  for (const router of [userRouter, conversationRouter, messageRouter, attachmentRouter]) {
+  app.use('/api/avatars', avatarRouter);
+  for (const router of [
+    userRouter,
+    conversationRouter,
+    messageRouter,
+    attachmentRouter,
+    avatarRouter,
+  ]) {
     for (const parameter of ['id', 'userId'])
       router.param(parameter, (_req, _res, next, value: string) => {
         const result = z.string().uuid().safeParse(value);

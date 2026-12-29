@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
 import { createLimiter, messageLimiter } from '../middleware/rate-limit.js';
 import {
   addMember,
@@ -8,19 +8,30 @@ import {
   getConversation,
   listConversations,
   removeMember,
+  updateMemberPreferences,
   updateConversation,
   transferOwnership,
 } from '../services/conversation.service.js';
-import { createMessage, listMessages } from '../services/message.service.js';
+import { listConversationAttachments } from '../services/attachment.service.js';
+import {
+  createMessage,
+  listMessages,
+  markRead,
+  searchConversationMessages,
+} from '../services/message.service.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import {
+  conversationPreferencesSchema,
   createConversationSchema,
   memberSchema,
   updateConversationSchema,
 } from '../validators/conversations.js';
-import { createMessageSchema, paginationSchema } from '../validators/messages.js';
-import { receiptSchema } from '../validators/messages.js';
-import { markRead } from '../services/message.service.js';
+import {
+  createMessageSchema,
+  messageSearchQuerySchema,
+  paginationSchema,
+  receiptSchema,
+} from '../validators/messages.js';
 import { conversationRoom, realtime, userRoom } from '../realtime/emitter.js';
 
 export const conversationRouter = Router();
@@ -36,6 +47,7 @@ conversationRouter.get(
 conversationRouter.post(
   '/',
   createLimiter,
+  requireVerifiedEmail,
   asyncHandler(async (req, res) => {
     const input = createConversationSchema.parse(req.body);
     const conversation = await createConversation(req.user!.id, input);
@@ -112,6 +124,13 @@ conversationRouter.delete(
 );
 
 conversationRouter.get(
+  '/:id/attachments',
+  asyncHandler(async (req, res) => {
+    res.json(await listConversationAttachments(req.params.id!, req.user!.id));
+  }),
+);
+
+conversationRouter.get(
   '/:id/messages',
   asyncHandler(async (req, res) => {
     const { cursor, limit } = paginationSchema.parse(req.query);
@@ -129,9 +148,29 @@ conversationRouter.post(
   }),
 );
 
+conversationRouter.patch(
+  '/:id/preferences',
+  asyncHandler(async (req, res) => {
+    const input = conversationPreferencesSchema.parse(req.body);
+    const conversation = await updateMemberPreferences(req.params.id!, req.user!.id, input);
+    realtime()?.to(userRoom(req.user!.id)).emit('conversation:preferences', { conversation });
+    res.json({ conversation });
+  }),
+);
+
+conversationRouter.get(
+  '/:id/messages/search',
+  asyncHandler(async (req, res) => {
+    const { q } = messageSearchQuerySchema.parse(req.query);
+    const messages = await searchConversationMessages(req.params.id!, req.user!.id, q);
+    res.json({ messages });
+  }),
+);
+
 conversationRouter.post(
   '/:id/messages',
   messageLimiter,
+  requireVerifiedEmail,
   asyncHandler(async (req, res) => {
     const input = createMessageSchema.parse(req.body);
     const message = await createMessage(req.params.id!, req.user!.id, input);

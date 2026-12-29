@@ -24,6 +24,25 @@ export async function requireMember(conversationId: string, userId: string) {
   return member;
 }
 
+function withMemberPreferences<
+  T extends {
+    members: Array<{
+      userId: string;
+      pinnedAt: Date | null;
+      mutedAt: Date | null;
+      archivedAt: Date | null;
+    }>;
+  },
+>(conversation: T, viewerId: string) {
+  const membership = conversation.members.find((member) => member.userId === viewerId);
+  return {
+    ...conversation,
+    isPinned: Boolean(membership?.pinnedAt),
+    isMuted: Boolean(membership?.mutedAt),
+    isArchived: Boolean(membership?.archivedAt),
+  };
+}
+
 export async function listConversations(userId: string) {
   const conversations = await prisma.conversation.findMany({
     where: { members: { some: { userId } } },
@@ -40,10 +59,15 @@ export async function listConversations(userId: string) {
     acc[item.conversationId] = Number(item.count);
     return acc;
   }, {});
-  return conversations.map((conversation) => ({
-    ...conversation,
-    unreadCount: counts[conversation.id] ?? 0,
-  }));
+  return conversations
+    .map((conversation) => ({
+      ...withMemberPreferences(conversation, userId),
+      unreadCount: counts[conversation.id] ?? 0,
+    }))
+    .sort((a, b) => {
+      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      return b.updatedAt.getTime() - a.updatedAt.getTime();
+    });
 }
 
 export async function createConversation(
@@ -68,9 +92,15 @@ export async function createConversation(
       where: { directKey },
       include: conversationInclude,
     });
-    if (existing) return existing;
+    if (existing) {
+      await prisma.conversationMember.updateMany({
+        where: { conversationId: existing.id, userId: creatorId },
+        data: { archivedAt: null },
+      });
+      return getConversation(existing.id, creatorId);
+    }
     try {
-      return await prisma.conversation.create({
+      const created = await prisma.conversation.create({
         data: {
           type: 'DIRECT',
           directKey,
@@ -82,20 +112,21 @@ export async function createConversation(
             ],
           },
         },
-        include: conversationInclude,
+        select: { id: true },
       });
+      return getConversation(created.id, creatorId);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const winner = await prisma.conversation.findUnique({
           where: { directKey },
-          include: conversationInclude,
+          select: { id: true },
         });
-        if (winner) return winner;
+        if (winner) return getConversation(winner.id, creatorId);
       }
       throw error;
     }
   }
-  return prisma.conversation.create({
+  const created = await prisma.conversation.create({
     data: {
       type: 'GROUP',
       name: input.name,
@@ -108,8 +139,9 @@ export async function createConversation(
       },
       messages: { create: { content: 'Group created', type: 'SYSTEM' } },
     },
-    include: conversationInclude,
+    select: { id: true },
   });
+  return getConversation(created.id, creatorId);
 }
 
 export async function getConversation(conversationId: string, userId: string) {
@@ -119,7 +151,28 @@ export async function getConversation(conversationId: string, userId: string) {
     include: conversationInclude,
   });
   if (!conversation) throw new AppError(404, 'CONVERSATION_NOT_FOUND', 'Conversation not found');
-  return conversation;
+  return withMemberPreferences(conversation, userId);
+}
+
+export async function updateMemberPreferences(
+  conversationId: string,
+  userId: string,
+  preferences: { pinned?: boolean; muted?: boolean; archived?: boolean },
+) {
+  await requireMember(conversationId, userId);
+  await prisma.conversationMember.update({
+    where: { conversationId_userId: { conversationId, userId } },
+    data: {
+      ...(preferences.pinned !== undefined
+        ? { pinnedAt: preferences.pinned ? new Date() : null }
+        : {}),
+      ...(preferences.muted !== undefined ? { mutedAt: preferences.muted ? new Date() : null } : {}),
+      ...(preferences.archived !== undefined
+        ? { archivedAt: preferences.archived ? new Date() : null }
+        : {}),
+    },
+  });
+  return getConversation(conversationId, userId);
 }
 
 async function requireManager(conversationId: string, userId: string) {
