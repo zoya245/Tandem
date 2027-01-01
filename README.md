@@ -148,6 +148,3 @@ The repository contains infrastructure and deployment documentation, but the app
 
 Deployment requirements and limitations are documented in `docs/`.
 
-## License
-
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
