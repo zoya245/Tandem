@@ -34,7 +34,7 @@ export const authRouter = Router();
 const cookieOptions = {
   httpOnly: true,
   secure: env.COOKIE_SECURE || env.NODE_ENV === 'production',
-  sameSite: 'lax' as const,
+  sameSite: env.NODE_ENV === 'production' ? ('none' as const) : ('lax' as const),
   maxAge: 7 * 24 * 60 * 60 * 1000,
   path: '/',
 };
