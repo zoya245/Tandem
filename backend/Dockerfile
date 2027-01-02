@@ -22,4 +22,4 @@ COPY --from=build /app/backend/package.json ./backend/package.json
 USER node
 EXPOSE 3000
 ENTRYPOINT ["dumb-init", "--"]
-CMD ["node", "backend/dist/server.js"]
+CMD ["sh", "-c", "npx prisma migrate deploy --schema backend/prisma/schema.prisma && node backend/dist/server.js"]
