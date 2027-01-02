@@ -143,8 +143,30 @@ Tandem includes server-side validation, authenticated access, authorization chec
 Review the environment configuration and deployment settings before exposing an instance publicly. Do not use development credentials or local-only storage settings in production.
 
 ## Deployment
+## 🚀 Live Demo
 
-The repository contains infrastructure and deployment documentation, but the application should not be considered publicly deployed until a live environment has been provisioned, configured and verified.
+**Tandem is deployed and live!**
 
-Deployment requirements and limitations are documented in `docs/`.
+- **Frontend:** https://tandem-cyan-five.vercel.app
+- **Backend API:** https://tandem-zijj.onrender.com
+- **Backend Health Check:** https://tandem-zijj.onrender.com/api/health
 
+### Deployment Architecture
+
+| Component | Deployment |
+|---|---|
+| Frontend | Vercel |
+| Backend | Render |
+| Database | PostgreSQL |
+| Real-time messaging | Socket.IO |
+| Redis adapter | Render Key Value |
+
+### Deployment Notes
+
+- Frontend and backend are deployed separately.
+- Cross-origin requests use credential-enabled CORS.
+- Authentication uses secure, HttpOnly session cookies.
+- Database migrations are applied during backend startup.
+- Environment variables are configured through deployment platform settings.
+
+**Note:** The free backend hosting tier may take a little time to wake up after inactivity.
